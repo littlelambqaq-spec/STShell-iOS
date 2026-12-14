@@ -56,7 +56,7 @@ struct WebViewContainer: UIViewRepresentable {
         // 1. 注入 viewport-fit=cover 确保底部全面屏铺满
         // 2. 实时采样酒馆网页顶部和底部的背景颜色（支持白/黑/暖色等任意主题）传给原生顶栏和底栏
         // 3. 拦截 Blob 下载支持导出角色卡和聊天记录
-        let initJS = """
+        let initJS = #"""
         (function() {
             function parseRGB(str) {
                 if (!str || str === 'transparent' || str === 'rgba(0, 0, 0, 0)') return null;
@@ -148,7 +148,7 @@ struct WebViewContainer: UIViewRepresentable {
                 return origClick.apply(this, arguments);
             };
         })();
-        """
+        """#
         let script = WKUserScript(source: initJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(script)
         config.userContentController.add(context.coordinator, name: "blobDownload")
