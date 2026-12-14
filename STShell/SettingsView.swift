@@ -82,6 +82,7 @@ struct SettingsView: View {
     var onSelectServer: ((String) -> Void)?
     var onReloadWebView: (() -> Void)?
     var onClearCache: (() -> Void)?
+    var onResampleTopColor: (() -> Void)?
 
     @State private var servers: [ServerItem] = []
     @State private var showingServerEditor = false
@@ -127,7 +128,7 @@ struct SettingsView: View {
                         divider
                         toggleRow(
                             title: "网页铺满灵动岛",
-                            subtitle: "关闭时顶栏自动吸取酒馆主题色，防遮挡",
+                            subtitle: "关闭时实时吸取酒馆顶部实际颜色（米色/白色均无缝同步）",
                             isOn: $fullScreenIsland
                         )
                     }

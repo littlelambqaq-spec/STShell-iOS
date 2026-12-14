@@ -8,4 +8,3 @@ SillyTavern iOS 极简外壳，内置图二同款卡片式设置菜单、智能�
 2. 打开仓库顶部的 **Actions** 页面，等待 **Build 柏宝阁 iOS IPA** 运行完成（约 2–3 分钟）。
 3. 点击最新一次成功记录，在页面底部 **Artifacts** 下载 `Baibaoge-iOS-IPA`，解压得到 `Baibaoge-iOS.ipa`。
 4. 使用爱思助手自签安装到 iPhone 即可。
-5. 下载链接：https://github.com/littlelambqaq-spec/STShell-iOS/actions/runs/49226225099

@@ -1,11 +1,16 @@
 import SwiftUI
 import WebKit
 import UIKit
+import CoreGraphics
 
 final class WebViewController: ObservableObject {
     weak var webView: WKWebView?
     @Published var sampledTopColor: Color = Color(uiColor: .systemBackground)
+    @Published var isTopColorLight: Bool? = nil
     @Published var currentURLString: String = ""
+
+    private var sampleWorkItem: DispatchWorkItem?
+    private var isSampling: Bool = false
 
     func load(urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,11 +49,133 @@ final class WebViewController: ObservableObject {
             }
         }
     }
+
+    /// Schedule a debounced pixel sample of the rendered top edge of the webpage.
+    func scheduleTopColorSample(delay: TimeInterval = 0.25) {
+        sampleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.sampleTopEdgePixels()
+        }
+        sampleWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// Directly captures a thin horizontal strip at the top of WKWebView (y = 1...5pt)
+    /// and computes the median RGB color. Works for solid colors, beige/white custom CSS,
+    /// gradients, glassmorphism blur, and background images alike.
+    func sampleTopEdgePixels() {
+        guard !isSampling,
+              UIApplication.shared.applicationState == .active,
+              let webView = webView,
+              webView.window != nil,
+              webView.bounds.width > 20,
+              webView.bounds.height > 20 else {
+            return
+        }
+
+        isSampling = true
+        let width = webView.bounds.width
+        let insetX: CGFloat = min(14, width * 0.08)
+
+        let config = WKSnapshotConfiguration()
+        config.rect = CGRect(x: insetX, y: 1, width: max(width - insetX * 2, 12), height: 4)
+        config.snapshotWidth = NSNumber(value: 48)
+        config.afterScreenUpdates = false
+
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
+            guard let self = self else { return }
+            self.isSampling = false
+
+            guard let cgImage = image?.cgImage,
+                  let result = Self.extractMedianColor(from: cgImage) else {
+                return
+            }
+
+            DispatchQueue.main.async {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    self.sampledTopColor = result.color
+                    self.isTopColorLight = result.isLight
+                }
+            }
+        }
+    }
+
+    func applyFallbackRGB(r: Int, g: Int, b: Int) {
+        let rf = Double(r) / 255.0
+        let gf = Double(g) / 255.0
+        let bf = Double(b) / 255.0
+        let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                self.sampledTopColor = Color(red: rf, green: gf, blue: bf)
+                self.isTopColorLight = lum > 0.58
+            }
+        }
+    }
+
+    private static func extractMedianColor(from cgImage: CGImage) -> (color: Color, isLight: Bool)? {
+        let sampleW = 32
+        let sampleH = 2
+        let bytesPerPixel = 4
+        let bytesPerRow = sampleW * bytesPerPixel
+        var rawData = [UInt8](repeating: 0, count: sampleW * sampleH * bytesPerPixel)
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        guard let ctx = CGContext(
+            data: &rawData,
+            width: sampleW,
+            height: sampleH,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        ctx.interpolationQuality = .medium
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+        var rs: [Double] = []
+        var gs: [Double] = []
+        var bs: [Double] = []
+        rs.reserveCapacity(sampleW * sampleH)
+        gs.reserveCapacity(sampleW * sampleH)
+        bs.reserveCapacity(sampleW * sampleH)
+
+        for i in stride(from: 0, to: rawData.count, by: 4) {
+            let a = Double(rawData[i + 3]) / 255.0
+            guard a > 0.15 else { continue }
+            // Un-premultiply RGB safely
+            let r = min(Double(rawData[i]) / 255.0 / a, 1.0)
+            let g = min(Double(rawData[i + 1]) / 255.0 / a, 1.0)
+            let b = min(Double(rawData[i + 2]) / 255.0 / a, 1.0)
+            rs.append(r)
+            gs.append(g)
+            bs.append(b)
+        }
+
+        guard !rs.isEmpty else { return nil }
+        rs.sort()
+        gs.sort()
+        bs.sort()
+
+        let mid = rs.count / 2
+        let r = rs[mid]
+        let g = gs[mid]
+        let b = bs[mid]
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+        return (Color(red: r, green: g, blue: b), lum > 0.58)
+    }
 }
 
 struct WebViewContainer: UIViewRepresentable {
     let urlString: String
     let adBlockEnabled: Bool
+    let appearanceMode: Int
     @ObservedObject var controller: WebViewController
 
     func makeCoordinator() -> Coordinator {
@@ -63,31 +190,43 @@ struct WebViewContainer: UIViewRepresentable {
 
         let userContentController = WKUserContentController()
         userContentController.add(context.coordinator, name: "themeColor")
+        userContentController.add(context.coordinator, name: "themeChanged")
 
-        let colorSamplerJS = #"""
+        // Watch SillyTavern theme switches, CSS variable changes, <style> injections,
+        // background changes (#bg1 / #bg_custom), and UI interactions to trigger native pixel sampling.
+        let themeObserverJS = #"""
         (function() {
+            var notifyTimer = null;
+            function notifyNative(delay) {
+                if (notifyTimer) clearTimeout(notifyTimer);
+                notifyTimer = setTimeout(function() {
+                    try {
+                        window.webkit.messageHandlers.themeChanged.postMessage(1);
+                    } catch (e) {}
+                }, delay || 350);
+            }
+
             function parseRGB(str) {
                 if (!str) return null;
                 var m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
                 if (!m) return null;
                 var a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-                if (a < 0.15) return null;
+                if (a < 0.85) return null;
                 return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10) };
             }
-            function sample() {
+
+            function sendFallbackColor() {
                 try {
                     var candidates = [
                         document.querySelector('#top-settings-holder'),
                         document.querySelector('#top-bar'),
-                        document.querySelector('header'),
                         document.body,
                         document.documentElement
                     ];
                     for (var i = 0; i < candidates.length; i++) {
                         var el = candidates[i];
                         if (!el) continue;
-                        var bg = window.getComputedStyle(el).backgroundColor;
-                        var rgb = parseRGB(bg);
+                        var rgb = parseRGB(window.getComputedStyle(el).backgroundColor);
                         if (rgb) {
                             window.webkit.messageHandlers.themeColor.postMessage(rgb);
                             return;
@@ -95,22 +234,60 @@ struct WebViewContainer: UIViewRepresentable {
                     }
                 } catch (e) {}
             }
-            var timer = null;
-            function scheduleSample() {
-                if (timer) clearTimeout(timer);
-                timer = setTimeout(sample, 450);
+
+            function attachObservers() {
+                try {
+                    var attrObs = new MutationObserver(function() {
+                        notifyNative(320);
+                    });
+
+                    var targets = [
+                        document.documentElement,
+                        document.body,
+                        document.querySelector('#bg1'),
+                        document.querySelector('#bg_custom'),
+                        document.querySelector('#top-settings-holder'),
+                        document.querySelector('#top-bar'),
+                        document.querySelector('#sheld')
+                    ];
+                    for (var i = 0; i < targets.length; i++) {
+                        if (targets[i]) {
+                            attrObs.observe(targets[i], { attributes: true, attributeFilter: ['style', 'class'] });
+                        }
+                    }
+
+                    if (document.head) {
+                        var headObs = new MutationObserver(function() {
+                            notifyNative(400);
+                        });
+                        headObs.observe(document.head, { childList: true, subtree: true, characterData: true });
+                    }
+                } catch (e) {}
             }
-            window.addEventListener('load', scheduleSample);
-            if (document.documentElement) {
-                var obs = new MutationObserver(scheduleSample);
-                obs.observe(document.documentElement, { attributes: true, subtree: false, childList: true });
-            }
-            setTimeout(sample, 800);
-            setTimeout(sample, 2200);
+
+            window.addEventListener('load', function() {
+                sendFallbackColor();
+                attachObservers();
+                notifyNative(300);
+                setTimeout(function() { attachObservers(); notifyNative(100); }, 1500);
+                setTimeout(function() { notifyNative(100); }, 3200);
+            });
+
+            document.addEventListener('click', function() { notifyNative(420); }, true);
+            document.addEventListener('change', function() { notifyNative(350); }, true);
+            document.addEventListener('input', function(e) {
+                var t = e && e.target;
+                if (t && (t.type === 'color' || t.type === 'range' || t.tagName === 'SELECT')) {
+                    notifyNative(350);
+                }
+            }, true);
+
+            attachObservers();
+            notifyNative(600);
         })();
         """#
 
-        let script = WKUserScript(source: colorSamplerJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        let script = WKUserScript(source: themeObserverJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         userContentController.addUserScript(script)
         AdBlockManager.shared.apply(to: userContentController, enabled: adBlockEnabled)
 
@@ -120,11 +297,12 @@ struct WebViewContainer: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
+        webView.isOpaque = true
+        webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.bounces = true
+        applyInterfaceStyle(to: webView)
 
         controller.webView = webView
         controller.load(urlString: urlString)
@@ -132,6 +310,8 @@ struct WebViewContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        applyInterfaceStyle(to: uiView)
+
         let normalizedTarget = normalize(urlString)
         let normalizedCurrent = normalize(controller.currentURLString)
         if !normalizedTarget.isEmpty && normalizedTarget != normalizedCurrent {
@@ -141,6 +321,19 @@ struct WebViewContainer: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "themeColor")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "themeChanged")
+    }
+
+    private func applyInterfaceStyle(to webView: WKWebView) {
+        switch appearanceMode {
+        case 1:
+            webView.overrideUserInterfaceStyle = .light
+        case 2:
+            webView.overrideUserInterfaceStyle = .dark
+        default:
+            let sysStyle = UIScreen.main.traitCollection.userInterfaceStyle
+            webView.overrideUserInterfaceStyle = sysStyle == .unspecified ? .light : sysStyle
+        }
     }
 
     private func normalize(_ str: String) -> String {
@@ -158,22 +351,29 @@ struct WebViewContainer: UIViewRepresentable {
             self.controller = controller
         }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "themeColor",
-                  let dict = message.body as? [String: Any],
-                  let r = dict["r"] as? Int,
-                  let g = dict["g"] as? Int,
-                  let b = dict["b"] as? Int else { return }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            controller.scheduleTopColorSample(delay: 0.35)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+                self?.controller.sampleTopEdgePixels()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                self?.controller.sampleTopEdgePixels()
+            }
+        }
 
-            let sampled = Color(
-                red: Double(r) / 255.0,
-                green: Double(g) / 255.0,
-                blue: Double(b) / 255.0
-            )
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    self.controller.sampledTopColor = sampled
-                }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "themeChanged" {
+                controller.scheduleTopColorSample(delay: 0.18)
+                return
+            }
+
+            if message.name == "themeColor",
+               controller.isTopColorLight == nil,
+               let dict = message.body as? [String: Any],
+               let r = dict["r"] as? Int,
+               let g = dict["g"] as? Int,
+               let b = dict["b"] as? Int {
+                controller.applyFallbackRGB(r: r, g: g, b: b)
             }
         }
 
