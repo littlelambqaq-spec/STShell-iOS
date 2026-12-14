@@ -1,13 +1,17 @@
-name: Build iOS IPA (Unsigned for SideStore)
+name: Build 柏宝阁 iOS IPA
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -26,20 +30,46 @@ jobs:
             -scheme STShell \
             -configuration Release \
             -sdk iphoneos \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
             build
 
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r build/STShell.app Payload/
-          zip -r STShell-iOS.ipa Payload
+          cp -r build/Release-iphoneos/STShell.app Payload/
+          zip -r -y Baibaoge-iOS.ipa Payload
+          ls -lh Baibaoge-iOS.ipa
+
+      - name: Publish IPA to GitHub Release (Direct Download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          NOTES="自动构建时间：$(date -u +'%Y-%m-%d %H:%M UTC')。直接点击下方 Baibaoge-iOS.ipa 下载安装。"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Baibaoge-iOS.ipa --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "柏宝阁 最新版 IPA" --notes "$NOTES" --latest --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" Baibaoge-iOS.ipa --title "柏宝阁 最新版 IPA" --notes "$NOTES" --latest --repo "${{ github.repository }}"
+          fi
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: STShell-iOS-IPA
-          path: STShell-iOS.ipa
+          name: Baibaoge-iOS-IPA
+          path: Baibaoge-iOS.ipa
+          retention-days: 30
+
+      - name: Clean up old workflow runs (keep latest 1)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run list --repo "${{ github.repository }}" --workflow "build.yml" --json databaseId --jq '.[1:][].databaseId' | while read -r run_id; do
+            if [ -n "$run_id" ]; then
+              gh run delete "$run_id" --repo "${{ github.repository }}" || true
+            fi
+          done
