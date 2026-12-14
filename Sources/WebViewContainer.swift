@@ -7,7 +7,6 @@ final class WebViewStore: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var loadError: String? = nil
 
-    // 自动提取自酒馆网页的顶部（灵动岛）和底部（小黑条）背景色
     @Published var pageTopColor: Color? = nil
     @Published var pageBottomColor: Color? = nil
     @Published var isPageTopDark: Bool? = nil
@@ -41,7 +40,25 @@ final class WebViewStore: ObservableObject {
 struct WebViewContainer: UIViewRepresentable {
     let urlString: String
     let ignoreTopSafeArea: Bool
+    let adBlockEnabled: Bool
     @ObservedObject var store: WebViewStore
+
+    // 常见网页广告域名与弹窗拦截规则（iOS 原生 Safari 内容拦截器引擎）
+    private static let adBlockRulesJSON = #"""
+    [
+      {
+        "trigger": { "url-filter": ".*(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adnxs\\.com|taboola\\.com|outbrain\\.com|popads\\.net|popcash\\.net|propellerads\\.com|exoclick\\.com|juicyads\\.com|adsterra\\.com|cpro\\.baidu\\.com|pos\\.baidu\\.com|hm\\.baidu\\.com|tanx\\.com|allyes\\.com|360yield\\.com|criteo\\.com|amazon-adsystem\\.com).*" },
+        "action": { "type": "block" }
+      },
+      {
+        "trigger": { "url-filter": ".*" },
+        "action": {
+          "type": "css-display-none",
+          "selector": "ins.adsbygoogle, [id^='google_ads_'], [class*='ad-banner'], [class*='ad_banner'], [id*='ad-banner'], .ad-container, .ads-wrapper, iframe[src*='ads'], iframe[src*='doubleclick']"
+        }
+      }
+    ]
+    """#
 
     func makeCoordinator() -> Coordinator {
         Coordinator(store: store)
@@ -53,9 +70,6 @@ struct WebViewContainer: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
-        // 1. 注入 viewport-fit=cover 确保底部全面屏铺满
-        // 2. 实时采样酒馆网页顶部和底部的背景颜色（支持白/黑/暖色等任意主题）传给原生顶栏和底栏
-        // 3. 拦截 Blob 下载支持导出角色卡和聊天记录
         let initJS = #"""
         (function() {
             function parseRGB(str) {
@@ -109,7 +123,6 @@ struct WebViewContainer: UIViewRepresentable {
                 setTimeout(reportThemeColors, 300);
                 setTimeout(reportThemeColors, 1200);
 
-                // 监听主题切换
                 const observer = new MutationObserver(function() {
                     clearTimeout(window.__stColorTimer);
                     window.__stColorTimer = setTimeout(reportThemeColors, 250);
@@ -158,7 +171,6 @@ struct WebViewContainer: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        // 始终设为 .never，由 SwiftUI 精确控制顶部安全区，底部直接延伸到屏幕最底端无黑边
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -166,14 +178,43 @@ struct WebViewContainer: UIViewRepresentable {
 
         store.webView = webView
         context.coordinator.lastLoadedURL = urlString
-        store.load(urlString: urlString)
+        context.coordinator.lastAdBlockState = adBlockEnabled
+        applyAdBlocker(to: webView, enabled: adBlockEnabled) {
+            store.load(urlString: urlString)
+        }
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        if context.coordinator.lastAdBlockState != adBlockEnabled {
+            context.coordinator.lastAdBlockState = adBlockEnabled
+            applyAdBlocker(to: uiView, enabled: adBlockEnabled) {
+                store.reload()
+            }
+        }
         if context.coordinator.lastLoadedURL != urlString {
             context.coordinator.lastLoadedURL = urlString
             store.load(urlString: urlString)
+        }
+    }
+
+    private func applyAdBlocker(to webView: WKWebView, enabled: Bool, completion: @escaping () -> Void) {
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
+        guard enabled else {
+            completion()
+            return
+        }
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "BaiBaoGeAdBlocker",
+            encodedContentRuleList: Self.adBlockRulesJSON
+        ) { ruleList, _ in
+            DispatchQueue.main.async {
+                if let ruleList = ruleList {
+                    controller.add(ruleList)
+                }
+                completion()
+            }
         }
     }
 
@@ -185,6 +226,7 @@ struct WebViewContainer: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         let store: WebViewStore
         var lastLoadedURL: String = ""
+        var lastAdBlockState: Bool = true
         private var pendingDownloadURL: URL?
 
         init(store: WebViewStore) {
@@ -267,7 +309,6 @@ struct WebViewContainer: UIViewRepresentable {
                 let botG = (body["botG"] as? Double) ?? topG
                 let botB = (body["botB"] as? Double) ?? topB
 
-                // 计算顶部亮度以自动决定状态栏时间/电量文字是黑色还是白色
                 let luminance = (0.299 * topR + 0.587 * topG + 0.114 * topB) / 255.0
                 DispatchQueue.main.async {
                     self.store.pageTopColor = Color(red: topR / 255.0, green: topG / 255.0, blue: topB / 255.0)
@@ -320,6 +361,13 @@ struct WebViewContainer: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            // 如果开启了防广告，拦截第三方域名强行弹出的新窗口
+            if AppSettings.shared.adBlockEnabled,
+               let targetHost = navigationAction.request.url?.host,
+               let currentHost = webView.url?.host,
+               targetHost != currentHost {
+                return nil
+            }
             if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
                 webView.load(URLRequest(url: url))
             }

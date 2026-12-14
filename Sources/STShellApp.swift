@@ -12,17 +12,17 @@ struct STShellApp: App {
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
                     if settings.keepAliveEnabled {
-                        keepAlive.start()
+                        keepAlive.start(mixWithOthers: settings.allowMixWithMusic)
                     }
                 }
         }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .background && settings.keepAliveEnabled {
-                keepAlive.start()
+                keepAlive.start(mixWithOthers: settings.allowMixWithMusic)
             } else if newPhase == .active {
                 UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
                 if settings.keepAliveEnabled && !keepAlive.isRunning {
-                    keepAlive.start()
+                    keepAlive.start(mixWithOthers: settings.allowMixWithMusic)
                 }
             }
         }

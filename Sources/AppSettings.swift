@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum AppThemeMode: String, CaseIterable, Identifiable {
     case system = "system"
@@ -37,9 +38,11 @@ final class AppSettings: ObservableObject {
     private let serversKey = "stshell_servers_v1"
     private let selectedServerKey = "stshell_selected_server_v1"
     private let keepAliveKey = "stshell_keep_alive_v1"
+    private let mixAudioKey = "stshell_mix_audio_v1"
     private let keepAwakeKey = "stshell_keep_awake_v1"
     private let themeModeKey = "stshell_theme_mode_v2"
     private let ignoreTopSafeAreaKey = "stshell_ignore_top_safe_area_v1"
+    private let adBlockKey = "stshell_adblock_v1"
 
     @Published var servers: [ServerItem] {
         didSet { saveServers() }
@@ -59,9 +62,19 @@ final class AppSettings: ObservableObject {
         didSet {
             UserDefaults.standard.set(keepAliveEnabled, forKey: keepAliveKey)
             if keepAliveEnabled {
-                KeepAliveManager.shared.start()
+                KeepAliveManager.shared.start(mixWithOthers: allowMixWithMusic)
             } else {
                 KeepAliveManager.shared.stop()
+            }
+        }
+    }
+
+    /// 关闭（默认）= 强力锁屏保活（锁屏显示播放器，最稳）；开启 = 混音模式（不打断音乐但锁屏无播放器）
+    @Published var allowMixWithMusic: Bool {
+        didSet {
+            UserDefaults.standard.set(allowMixWithMusic, forKey: mixAudioKey)
+            if keepAliveEnabled {
+                KeepAliveManager.shared.start(mixWithOthers: allowMixWithMusic)
             }
         }
     }
@@ -81,18 +94,30 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    /// 开启后网页直接铺满刘海/灵动岛区域
     @Published var ignoreTopSafeArea: Bool {
         didSet {
             UserDefaults.standard.set(ignoreTopSafeArea, forKey: ignoreTopSafeAreaKey)
         }
     }
 
+    @Published var adBlockEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(adBlockEnabled, forKey: adBlockKey)
+        }
+    }
+
+    @Published var customFabImage: UIImage? = nil
+
     var currentServer: ServerItem? {
         if let id = selectedServerId, let match = servers.first(where: { $0.id == id }) {
             return match
         }
         return servers.first
+    }
+
+    private var fabImageURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("custom_fab_icon.jpg")
     }
 
     private init() {
@@ -116,6 +141,7 @@ final class AppSettings: ObservableObject {
             self.keepAliveEnabled = true
         }
 
+        self.allowMixWithMusic = UserDefaults.standard.bool(forKey: mixAudioKey)
         self.keepScreenAwake = UserDefaults.standard.bool(forKey: keepAwakeKey)
 
         if let savedTheme = UserDefaults.standard.string(forKey: themeModeKey),
@@ -126,11 +152,41 @@ final class AppSettings: ObservableObject {
         }
 
         self.ignoreTopSafeArea = UserDefaults.standard.bool(forKey: ignoreTopSafeAreaKey)
+
+        if UserDefaults.standard.object(forKey: adBlockKey) != nil {
+            self.adBlockEnabled = UserDefaults.standard.bool(forKey: adBlockKey)
+        } else {
+            self.adBlockEnabled = true
+        }
+
+        loadCustomFabImage()
     }
 
     private func saveServers() {
         if let encoded = try? JSONEncoder().encode(servers) {
             UserDefaults.standard.set(encoded, forKey: serversKey)
+        }
+    }
+
+    func saveCustomFabImage(_ image: UIImage) {
+        if let data = image.jpegData(compressionQuality: 0.85) {
+            try? data.write(to: fabImageURL)
+            DispatchQueue.main.async {
+                self.customFabImage = image
+            }
+        }
+    }
+
+    func clearCustomFabImage() {
+        try? FileManager.default.removeItem(at: fabImageURL)
+        DispatchQueue.main.async {
+            self.customFabImage = nil
+        }
+    }
+
+    private func loadCustomFabImage() {
+        if let data = try? Data(contentsOf: fabImageURL), let img = UIImage(data: data) {
+            self.customFabImage = img
         }
     }
 

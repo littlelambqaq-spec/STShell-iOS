@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct ContentView: View {
     @ObservedObject var settings = AppSettings.shared
@@ -10,8 +11,10 @@ struct ContentView: View {
     @State private var quickURLInput = ""
     @State private var quickNameInput = ""
 
-    @State private var fabOffset = CGPoint(x: UIScreen.main.bounds.width - 28, y: UIScreen.main.bounds.height * 0.72)
-    @State private var isFabIdle = true
+    // 悬浮球位置：支持贴边只露半个
+    @State private var fabOffset = CGPoint(x: UIScreen.main.bounds.width, y: UIScreen.main.bounds.height * 0.72)
+    @State private var isFabOnRight = true
+    @State private var isFabHalfHidden = true
 
     private var isDark: Bool {
         switch settings.themeMode {
@@ -21,7 +24,6 @@ struct ContentView: View {
         }
     }
 
-    /// 顶部灵动岛区域颜色：优先使用酒馆当前主题真实背景色（白/黑/暖色自动匹配），未加载时跟随系统日/夜
     private var topBarColor: Color {
         if let color = webStore.pageTopColor {
             return color
@@ -29,7 +31,6 @@ struct ContentView: View {
         return isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white
     }
 
-    /// 底部小黑条区域颜色：与酒馆底部无缝融为一体，彻底消除黑边
     private var bottomBarColor: Color {
         if let color = webStore.pageBottomColor {
             return color
@@ -37,7 +38,6 @@ struct ContentView: View {
         return topBarColor
     }
 
-    /// 状态栏时间/电量文字颜色：根据顶部灵动岛背景明暗自动切换黑字或白字
     private var effectiveColorScheme: ColorScheme? {
         if settings.currentServer != nil, let pageDark = webStore.isPageTopDark {
             return pageDark ? .dark : .light
@@ -48,7 +48,6 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // 上下分色无缝底板：彻底消灭顶部灵动岛和底部黑条
                 VStack(spacing: 0) {
                     topBarColor
                     bottomBarColor
@@ -59,6 +58,7 @@ struct ContentView: View {
                     WebViewContainer(
                         urlString: server.url,
                         ignoreTopSafeArea: settings.ignoreTopSafeArea,
+                        adBlockEnabled: settings.adBlockEnabled,
                         store: webStore
                     )
                     .ignoresSafeArea(edges: settings.ignoreTopSafeArea ? .all : .bottom)
@@ -75,7 +75,9 @@ struct ContentView: View {
                 }
             }
             .onAppear {
-                fabOffset = CGPoint(x: geo.size.width - 24, y: geo.size.height * 0.72)
+                isFabOnRight = true
+                isFabHalfHidden = true
+                fabOffset = CGPoint(x: geo.size.width, y: geo.size.height * 0.72)
             }
         }
         .sheet(isPresented: $showControlPanel) {
@@ -86,7 +88,6 @@ struct ContentView: View {
         .preferredColorScheme(effectiveColorScheme)
     }
 
-    // MARK: - 柏宝阁 欢迎页（自动跟随系统日/夜间）
     private var welcomeSetupView: some View {
         ZStack {
             LinearGradient(
@@ -227,50 +228,63 @@ struct ContentView: View {
         .padding(32)
     }
 
+    // MARK: - 贴边只露半个 + 支持自定义头像的悬浮钮
     private func floatingControlButton(in size: CGSize) -> some View {
         Button {
-            isFabIdle = false
             showControlPanel = true
         } label: {
             ZStack {
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .frame(width: 42, height: 42)
-                    .overlay(
-                        Circle()
-                            .stroke(isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.8)
-                    )
-                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
+                if let customImg = settings.customFabImage {
+                    Image(uiImage: customImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 46, height: 46)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.75), lineWidth: 1.5)
+                        )
+                        .shadow(color: .black.opacity(0.22), radius: 8, x: 0, y: 3)
+                } else {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 46, height: 46)
+                        .overlay(
+                            Circle()
+                                .stroke(isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.1), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
 
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
 
+                // 保活状态小圆点（放在露出来的那一侧，方便随时确认）
                 Circle()
                     .fill(keepAlive.isRunning ? Color.green : Color.gray.opacity(0.6))
-                    .frame(width: 8, height: 8)
+                    .frame(width: 9, height: 9)
                     .overlay(Circle().stroke(Color.white, lineWidth: 1.2))
-                    .offset(x: 13, y: -13)
+                    .offset(x: isFabOnRight ? -15 : 15, y: -15)
             }
         }
-        .opacity(isFabIdle ? 0.45 : 0.92)
+        .opacity(isFabHalfHidden ? 0.72 : 0.96)
         .position(fabOffset)
         .gesture(
             DragGesture()
                 .onChanged { value in
-                    isFabIdle = false
+                    isFabHalfHidden = false
                     fabOffset = value.location
                 }
                 .onEnded { value in
-                    let snappedX: CGFloat = value.location.x < size.width / 2 ? 22 : size.width - 22
-                    let clampedY = min(max(value.location.y, 70), size.height - 90)
+                    let onRight = value.location.x >= size.width / 2
+                    isFabOnRight = onRight
+                    // 贴边只露半个（圆心直接落在屏幕边缘 0 或 size.width）
+                    let snappedX: CGFloat = onRight ? size.width : 0
+                    let clampedY = min(max(value.location.y, 80), size.height - 100)
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                         fabOffset = CGPoint(x: snappedX, y: clampedY)
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            isFabIdle = true
-                        }
+                        isFabHalfHidden = true
                     }
                 }
         )
@@ -286,10 +300,108 @@ struct ControlPanelSheet: View {
     @State private var newName = ""
     @State private var newURL = ""
     @State private var showAddForm = false
+    @State private var selectedPhotoItem: PhotosPickerItem? = nil
 
     var body: some View {
         NavigationStack {
             List {
+                // 后台保活
+                Section("后台保活与防休眠") {
+                    Toggle(isOn: $settings.keepAliveEnabled) {
+                        HStack(spacing: 12) {
+                            settingsIcon("waveform", color: keepAlive.isRunning ? .green : .gray)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("后台强力保活")
+                                Text(keepAlive.isRunning ? "运行中（锁屏可见播放器，不断联）" : "已关闭")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    if settings.keepAliveEnabled {
+                        Toggle(isOn: $settings.allowMixWithMusic) {
+                            HStack(spacing: 12) {
+                                settingsIcon("music.note", color: .pink)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("允许与音乐 App 同时播放")
+                                    Text("开启后不打断听歌，但锁屏不会显示保活播放器")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    Toggle(isOn: $settings.keepScreenAwake) {
+                        HStack(spacing: 12) {
+                            settingsIcon("bolt.fill", color: .yellow)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("屏幕常亮")
+                                Text("阅读长文或等待回复时不自动熄屏")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // 悬浮钮自定义与广告拦截
+                Section("个性化与防广告") {
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        HStack(spacing: 12) {
+                            if let img = settings.customFabImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 28, height: 28)
+                                    .clipShape(Circle())
+                            } else {
+                                settingsIcon("photo.fill", color: .purple)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自定义悬浮钮图片")
+                                Text("从相册选一张图替换悬浮球图标")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .onChange(of: selectedPhotoItem) { newItem in
+                        guard let item = newItem else { return }
+                        Task {
+                            if let data = try? await item.loadTransferable(type: Data.self),
+                               let uiImage = UIImage(data: data) {
+                                settings.saveCustomFabImage(uiImage)
+                            }
+                        }
+                    }
+
+                    if settings.customFabImage != nil {
+                        Button(role: .destructive) {
+                            settings.clearCustomFabImage()
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIcon("arrow.uturn.backward", color: .gray)
+                                Text("恢复默认悬浮钮图标")
+                            }
+                        }
+                    }
+
+                    Toggle(isOn: $settings.adBlockEnabled) {
+                        HStack(spacing: 12) {
+                            settingsIcon("shield.lefthalf.filled", color: .mint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("网页防广告拦截")
+                                Text("拦截常见网页广告、横幅与第三方弹窗跳转")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // 外观与全屏
                 Section("外观与全屏显示") {
                     HStack {
                         settingsIcon("circle.lefthalf.filled", color: .orange)
@@ -317,32 +429,7 @@ struct ControlPanelSheet: View {
                     }
                 }
 
-                Section("后台保活与防休眠") {
-                    Toggle(isOn: $settings.keepAliveEnabled) {
-                        HStack(spacing: 12) {
-                            settingsIcon("waveform", color: keepAlive.isRunning ? .green : .gray)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("后台静音保活")
-                                Text(keepAlive.isRunning ? "运行中（切后台不断联，不打断音乐）" : "已关闭")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    Toggle(isOn: $settings.keepScreenAwake) {
-                        HStack(spacing: 12) {
-                            settingsIcon("bolt.fill", color: .yellow)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("屏幕常亮")
-                                Text("阅读长文或等待回复时不自动熄屏")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
+                // 服务器列表
                 Section {
                     ForEach(settings.servers) { server in
                         Button {
