@@ -27,7 +27,6 @@ final class KeepAliveManager: ObservableObject {
         shouldKeepAlive = true
         do {
             let session = AVAudioSession.sharedInstance()
-            // 使用 mixWithOthers 确保不会打断网易云音乐等其他 App 的后台播放
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
 
@@ -72,7 +71,6 @@ final class KeepAliveManager: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
             return
         }
-
         if type == .ended {
             start()
         }
@@ -85,7 +83,6 @@ final class KeepAliveManager: ObservableObject {
         }
     }
 
-    /// 在内存中动态生成一段 1 秒的静音 WAV，无需额外音频素材文件
     private static func makeSilentWAV(durationSeconds: Double, sampleRate: Int) -> Data {
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
@@ -101,7 +98,7 @@ final class KeepAliveManager: ObservableObject {
         data.append("WAVE".data(using: .ascii)!)
         data.append("fmt ".data(using: .ascii)!)
         data.append(contentsOf: withUnsafeBytes(of: UInt32(16).littleEndian) { Array($0) })
-        data.append(contentsOf: withUnsafeBytes(of: UInt16(1).littleEndian) { Array($0) }) // PCM
+        data.append(contentsOf: withUnsafeBytes(of: UInt16(1).littleEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: numChannels.littleEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: byteRate.littleEndian) { Array($0) })

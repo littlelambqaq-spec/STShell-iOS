@@ -7,6 +7,11 @@ final class WebViewStore: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var loadError: String? = nil
 
+    // 自动提取自酒馆网页的顶部（灵动岛）和底部（小黑条）背景色
+    @Published var pageTopColor: Color? = nil
+    @Published var pageBottomColor: Color? = nil
+    @Published var isPageTopDark: Bool? = nil
+
     func load(urlString: String) {
         guard let url = URL(string: urlString) else {
             loadError = "无效的网址格式：\(urlString)"
@@ -35,6 +40,7 @@ final class WebViewStore: ObservableObject {
 
 struct WebViewContainer: UIViewRepresentable {
     let urlString: String
+    let ignoreTopSafeArea: Bool
     @ObservedObject var store: WebViewStore
 
     func makeCoordinator() -> Coordinator {
@@ -47,9 +53,79 @@ struct WebViewContainer: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
-        // 拦截 SillyTavern 导出角色卡/聊天记录时使用的 Blob 下载链接
-        let blobHookJS = """
+        // 1. 注入 viewport-fit=cover 确保底部全面屏铺满
+        // 2. 实时采样酒馆网页顶部和底部的背景颜色（支持白/黑/暖色等任意主题）传给原生顶栏和底栏
+        // 3. 拦截 Blob 下载支持导出角色卡和聊天记录
+        let initJS = """
         (function() {
+            function parseRGB(str) {
+                if (!str || str === 'transparent' || str === 'rgba(0, 0, 0, 0)') return null;
+                const m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+                if (!m) return null;
+                const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                if (a < 0.15) return null;
+                return { r: parseInt(m[1]), g: parseInt(m[2]), b: parseInt(m[3]) };
+            }
+
+            function sampleColorAt(x, y) {
+                const els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+                for (let el of els) {
+                    const bg = getComputedStyle(el).backgroundColor;
+                    const rgb = parseRGB(bg);
+                    if (rgb) return rgb;
+                }
+                return parseRGB(getComputedStyle(document.body).backgroundColor)
+                    || parseRGB(getComputedStyle(document.documentElement).backgroundColor);
+            }
+
+            function reportThemeColors() {
+                try {
+                    const w = window.innerWidth || 390;
+                    const h = window.innerHeight || 844;
+                    const topRGB = sampleColorAt(w / 2, 12);
+                    const bottomRGB = sampleColorAt(w / 2, h - 12) || topRGB;
+                    if (topRGB && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.themeColor) {
+                        window.webkit.messageHandlers.themeColor.postMessage({
+                            topR: topRGB.r, topG: topRGB.g, topB: topRGB.b,
+                            botR: bottomRGB.r, botG: bottomRGB.g, botB: bottomRGB.b
+                        });
+                    }
+                } catch (e) {}
+            }
+
+            document.addEventListener('DOMContentLoaded', function() {
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (meta) {
+                    if (!meta.content.includes('viewport-fit=cover')) {
+                        meta.content = meta.content + ', viewport-fit=cover';
+                    }
+                } else {
+                    meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+                    document.head.appendChild(meta);
+                }
+
+                setTimeout(reportThemeColors, 300);
+                setTimeout(reportThemeColors, 1200);
+
+                // 监听主题切换
+                const observer = new MutationObserver(function() {
+                    clearTimeout(window.__stColorTimer);
+                    window.__stColorTimer = setTimeout(reportThemeColors, 250);
+                });
+                if (document.documentElement) {
+                    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
+                }
+                if (document.body) {
+                    observer.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+                }
+            });
+
+            window.addEventListener('load', function() {
+                setTimeout(reportThemeColors, 500);
+            });
+
             const origClick = HTMLAnchorElement.prototype.click;
             HTMLAnchorElement.prototype.click = function() {
                 if (this.href && this.href.startsWith('blob:') && this.download) {
@@ -73,17 +149,20 @@ struct WebViewContainer: UIViewRepresentable {
             };
         })();
         """
-        let script = WKUserScript(source: blobHookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        let script = WKUserScript(source: initJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(script)
         config.userContentController.add(context.coordinator, name: "blobDownload")
+        config.userContentController.add(context.coordinator, name: "themeColor")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // 始终设为 .never，由 SwiftUI 精确控制顶部安全区，底部直接延伸到屏幕最底端无黑边
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isOpaque = false
-        webView.backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
 
         store.webView = webView
         context.coordinator.lastLoadedURL = urlString
@@ -100,6 +179,7 @@ struct WebViewContainer: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "blobDownload")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "themeColor")
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
@@ -111,7 +191,6 @@ struct WebViewContainer: UIViewRepresentable {
             self.store = store
         }
 
-        // MARK: - WKNavigationDelegate
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 self.store.isLoading = true
@@ -143,7 +222,6 @@ struct WebViewContainer: UIViewRepresentable {
             }
         }
 
-        // 允许自签名 HTTPS 证书（方便本地或自建反代）
         func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
             if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
                let trust = challenge.protectionSpace.serverTrust {
@@ -165,7 +243,6 @@ struct WebViewContainer: UIViewRepresentable {
             download.delegate = self
         }
 
-        // MARK: - WKDownloadDelegate
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
             let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(suggestedFilename)
             try? FileManager.default.removeItem(at: tempURL)
@@ -181,28 +258,42 @@ struct WebViewContainer: UIViewRepresentable {
             }
         }
 
-        // MARK: - Blob Download Bridge
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "blobDownload",
-                  let body = message.body as? [String: String],
-                  let filename = body["filename"],
-                  let base64 = body["data"],
-                  let fileData = Data(base64Encoded: base64) else {
+            if message.name == "themeColor", let body = message.body as? [String: Any] {
+                let topR = (body["topR"] as? Double) ?? 255
+                let topG = (body["topG"] as? Double) ?? 255
+                let topB = (body["topB"] as? Double) ?? 255
+                let botR = (body["botR"] as? Double) ?? topR
+                let botG = (body["botG"] as? Double) ?? topG
+                let botB = (body["botB"] as? Double) ?? topB
+
+                // 计算顶部亮度以自动决定状态栏时间/电量文字是黑色还是白色
+                let luminance = (0.299 * topR + 0.587 * topG + 0.114 * topB) / 255.0
+                DispatchQueue.main.async {
+                    self.store.pageTopColor = Color(red: topR / 255.0, green: topG / 255.0, blue: topB / 255.0)
+                    self.store.pageBottomColor = Color(red: botR / 255.0, green: botG / 255.0, blue: botB / 255.0)
+                    self.store.isPageTopDark = luminance < 0.55
+                }
                 return
             }
 
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-            do {
-                try fileData.write(to: tempURL)
-                DispatchQueue.main.async {
-                    Self.presentShareSheet(for: tempURL)
+            if message.name == "blobDownload",
+               let body = message.body as? [String: String],
+               let filename = body["filename"],
+               let base64 = body["data"],
+               let fileData = Data(base64Encoded: base64) {
+                let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+                do {
+                    try fileData.write(to: tempURL)
+                    DispatchQueue.main.async {
+                        Self.presentShareSheet(for: tempURL)
+                    }
+                } catch {
+                    print("[Download] Failed to save blob: \(error)")
                 }
-            } catch {
-                print("[Download] Failed to save blob: \(error)")
             }
         }
 
-        // MARK: - WKUIDelegate (支持酒馆的删除确认/重命名弹窗)
         func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler() })
@@ -235,7 +326,6 @@ struct WebViewContainer: UIViewRepresentable {
             return nil
         }
 
-        // MARK: - Helpers
         private static func topViewController() -> UIViewController? {
             let scene = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }

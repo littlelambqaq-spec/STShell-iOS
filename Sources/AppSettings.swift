@@ -1,6 +1,30 @@
 import Foundation
 import SwiftUI
 
+enum AppThemeMode: String, CaseIterable, Identifiable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "日间"
+        case .dark: return "夜间"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 struct ServerItem: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -14,6 +38,8 @@ final class AppSettings: ObservableObject {
     private let selectedServerKey = "stshell_selected_server_v1"
     private let keepAliveKey = "stshell_keep_alive_v1"
     private let keepAwakeKey = "stshell_keep_awake_v1"
+    private let themeModeKey = "stshell_theme_mode_v2"
+    private let ignoreTopSafeAreaKey = "stshell_ignore_top_safe_area_v1"
 
     @Published var servers: [ServerItem] {
         didSet { saveServers() }
@@ -49,6 +75,19 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    @Published var themeMode: AppThemeMode {
+        didSet {
+            UserDefaults.standard.set(themeMode.rawValue, forKey: themeModeKey)
+        }
+    }
+
+    /// 开启后网页直接铺满刘海/灵动岛区域
+    @Published var ignoreTopSafeArea: Bool {
+        didSet {
+            UserDefaults.standard.set(ignoreTopSafeArea, forKey: ignoreTopSafeAreaKey)
+        }
+    }
+
     var currentServer: ServerItem? {
         if let id = selectedServerId, let match = servers.first(where: { $0.id == id }) {
             return match
@@ -78,6 +117,15 @@ final class AppSettings: ObservableObject {
         }
 
         self.keepScreenAwake = UserDefaults.standard.bool(forKey: keepAwakeKey)
+
+        if let savedTheme = UserDefaults.standard.string(forKey: themeModeKey),
+           let mode = AppThemeMode(rawValue: savedTheme) {
+            self.themeMode = mode
+        } else {
+            self.themeMode = .system
+        }
+
+        self.ignoreTopSafeArea = UserDefaults.standard.bool(forKey: ignoreTopSafeAreaKey)
     }
 
     private func saveServers() {
@@ -89,7 +137,8 @@ final class AppSettings: ObservableObject {
     func addServer(name: String, rawURL: String) {
         let normalized = Self.normalizeURL(rawURL)
         guard !normalized.isEmpty else { return }
-        let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? normalized : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? normalized : trimmedName
         let item = ServerItem(name: finalName, url: normalized)
         servers.append(item)
         selectedServerId = item.id
