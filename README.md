@@ -1,6 +1,6 @@
 # STShell (iOS 酒馆壳)
 
-专为 SillyTavern 打造的原生 SwiftUI iOS 套壳工具，支持 **SideStore 免费自签**，无需 Mac 即可通过 GitHub Actions 云端打包 `.ipa`。
+基于柏宝阁，专为 SillyTavern 打造的原生 SwiftUI iOS 套壳工具，支持 **SideStore 免费自签**，无需 Mac 即可通过 GitHub Actions 云端打包 `.ipa`。
 
 ## 核心功能
 - **原生 WKWebView**：全屏加载酒馆，完整支持删除确认/重命名弹窗、角色卡/JSON 导入与导出（拦截 Blob 下载直接呼出系统分享菜单）。
