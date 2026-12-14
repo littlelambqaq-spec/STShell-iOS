@@ -1,10 +1,19 @@
 # 柏宝阁 (STShell-iOS)
 
-SillyTavern iOS 极简外壳，内置图二同款卡片式设置菜单、智能半贴边悬浮球、后台长连接保活、多服务器卡片切换、灵动岛吸色适配与广告拦截。
+### ⬇️ 最新版一键下载
 
-## 替换与自动打包 `.ipa` 步骤
+👉 **[点此直接下载 Baibaoge-iOS.ipa](https://github.com/littlelambqaq-spec/STShell-iOS/releases/download/latest/Baibaoge-iOS.ipa)**
 
-1. 解压本压缩包，将里面的全部文件（包含 `.github`、`project.yml`、`STShell`、`README.md`）覆盖上传到你的 GitHub 仓库 `STShell-iOS`。
-2. 打开仓库顶部的 **Actions** 页面，等待 **Build 柏宝阁 iOS IPA** 运行完成（约 2–3 分钟）。
-3. 点击最新一次成功记录，在页面底部 **Artifacts** 下载 `Baibaoge-iOS-IPA`，解压得到 `Baibaoge-iOS.ipa`。
-4. 使用爱思助手自签安装到 iPhone 即可。
+> 点击上方链接会直接开始下载 `.ipa` 安装包（无需点进 Actions，也无需再解压），下完直接拖进爱思助手自签安装即可。
+> 每次更新代码后，等顶部 **Actions** 跑完（约 2–3 分钟），刷新本页面再点上面链接就是最新版。
+
+---
+
+### 已内置功能
+
+* 启动默认先显示极简卡片菜单选酒馆（可在设置里开关「自动进入」），避免重装白屏
+* 智能半贴边悬浮球（平时露一半，点击展开，3 秒不动自动缩回，支持自定义图标与大小）
+* 灵动岛实时像素吸色，随酒馆米色/白色/深色 UI 无缝变色并自动反色状态栏文字
+* 后台长连接保活（支持锁屏播放器与音乐 App 共存）、屏幕常亮与网页广告拦截
+
+（如果直链暂不可用，可点 [Releases 页面](https://github.com/littlelambqaq-spec/STShell-iOS/releases/tag/latest) 或 [Actions 构建状态](https://github.com/littlelambqaq-spec/STShell-iOS/actions) 查看最新进度。）

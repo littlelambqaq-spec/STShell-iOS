@@ -68,6 +68,7 @@ struct MinimalInkToggleStyle: ToggleStyle {
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("auto_enter_last_server") private var autoEnterLastServer: Bool = false
     @AppStorage("keep_alive_enabled") private var keepAliveEnabled: Bool = true
     @AppStorage("mix_with_music_enabled") private var mixWithMusicEnabled: Bool = true
     @AppStorage("keep_screen_on") private var keepScreenOn: Bool = false
@@ -79,7 +80,13 @@ struct SettingsView: View {
     @AppStorage("active_server_url") private var activeServerURL: String = "http://192.168.50.237:8000/"
     @AppStorage("saved_servers_json") private var savedServersJSON: String = ""
 
+    /// true when displayed directly as the launch/home menu before entering a server
+    var isHomeMode: Bool = false
+    /// Currently running server URL (only non-empty when a session is active)
+    var runningServerURL: String = ""
+
     var onSelectServer: ((String) -> Void)?
+    var onContinueSession: (() -> Void)?
     var onReloadWebView: (() -> Void)?
     var onClearCache: (() -> Void)?
     var onResampleTopColor: (() -> Void)?
@@ -100,6 +107,20 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headerBar
                     serverCardsSection
+
+                    sectionGroup(title: "进入酒馆") {
+                        toggleRow(
+                            title: "自动进入",
+                            subtitle: "关闭时每次打开 App 先进入此菜单选酒馆；开启则自动打开上次使用的酒馆",
+                            isOn: $autoEnterLastServer
+                        )
+                        divider
+                        toggleRow(
+                            title: "网页防广告拦截",
+                            subtitle: "拦截常见网页广告、横幅与第三方弹窗跳转",
+                            isOn: $adBlockEnabled
+                        )
+                    }
 
                     sectionGroup(title: "后台保活与防休眠") {
                         toggleRow(
@@ -133,26 +154,22 @@ struct SettingsView: View {
                         )
                     }
 
-                    sectionGroup(title: "悬浮球与防广告") {
+                    sectionGroup(title: "悬浮球") {
                         floatingAvatarRow
-                        divider
-                        toggleRow(
-                            title: "网页防广告拦截",
-                            subtitle: "拦截常见网页广告、横幅与第三方弹窗跳转",
-                            isOn: $adBlockEnabled
-                        )
                     }
 
                     sectionGroup(title: "网页工具") {
-                        actionPillRow(
-                            title: "刷新当前网页",
-                            subtitle: "重新加载酒馆会话页面",
-                            buttonText: "立即刷新"
-                        ) {
-                            onReloadWebView?()
-                            dismiss()
+                        if !isHomeMode {
+                            actionPillRow(
+                                title: "刷新当前网页",
+                                subtitle: "重新加载酒馆会话页面",
+                                buttonText: "立即刷新"
+                            ) {
+                                onReloadWebView?()
+                                dismiss()
+                            }
+                            divider
                         }
-                        divider
                         actionPillRow(
                             title: "清理网页缓存",
                             subtitle: cacheClearedToast ? "缓存已清理完成" : "解决主题样式未生效或页面卡顿",
@@ -231,16 +248,18 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(ModernPalette.pillTrack, in: Circle())
+            if !isHomeMode {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(ModernPalette.pillTrack, in: Circle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.bottom, 2)
     }
@@ -248,7 +267,9 @@ struct SettingsView: View {
     private var serverCardsSection: some View {
         VStack(spacing: 10) {
             ForEach(servers) { server in
-                let isActive = normalizeURL(server.url) == normalizeURL(activeServerURL)
+                let isRunning = !isHomeMode && !runningServerURL.isEmpty && normalizeURL(server.url) == normalizeURL(runningServerURL)
+                let isLastUsed = isHomeMode && normalizeURL(server.url) == normalizeURL(activeServerURL)
+
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
@@ -256,13 +277,20 @@ struct SettingsView: View {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.primary)
 
-                            if isActive {
+                            if isRunning {
                                 Text("正在运行")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(Color(red: 0.12, green: 0.56, blue: 0.25))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 2)
                                     .background(Color(red: 0.12, green: 0.56, blue: 0.25).opacity(0.12), in: Capsule())
+                            } else if isLastUsed {
+                                Text("上次使用")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(ModernPalette.pillTrack, in: Capsule())
                             }
                         }
 
@@ -271,7 +299,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
-                        Text(isActive ? "点击继续当前会话" : "点击切换到此酒馆")
+                        Text(isRunning ? "点击继续当前会话" : (isHomeMode ? "点击进入此酒馆" : "点击切换到此酒馆"))
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                             .padding(.top, 1)
@@ -280,8 +308,8 @@ struct SettingsView: View {
                     Spacer()
 
                     Menu {
-                        Button("连接此服务器") {
-                            selectServer(server)
+                        Button(isRunning ? "继续当前会话" : "进入此酒馆") {
+                            handleServerTap(server, isRunning: isRunning)
                         }
                         Button("编辑") {
                             editingServerID = server.id
@@ -308,11 +336,11 @@ struct SettingsView: View {
                 .background(ModernPalette.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(isActive ? Color.primary.opacity(0.14) : ModernPalette.hairline, lineWidth: 1)
+                        .stroke((isRunning || isLastUsed) ? Color.primary.opacity(0.14) : ModernPalette.hairline, lineWidth: 1)
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    selectServer(server)
+                    handleServerTap(server, isRunning: isRunning)
                 }
             }
         }
@@ -502,25 +530,38 @@ struct SettingsView: View {
             : editorServerName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let id = editingServerID, let idx = servers.firstIndex(where: { $0.id == id }) {
-            let wasActive = normalizeURL(servers[idx].url) == normalizeURL(activeServerURL)
+            let wasRunning = !isHomeMode && normalizeURL(servers[idx].url) == normalizeURL(runningServerURL)
             servers[idx].name = name
             servers[idx].url = trimmedURL
             saveServers()
-            if wasActive {
+            if wasRunning {
                 selectServer(servers[idx])
             }
         } else {
             let item = ServerItem(name: name, url: trimmedURL)
             servers.append(item)
             saveServers()
-            selectServer(item)
+            // Stay in menu if adding on home screen? Actually user usually wants to either see it or tap it;
+            // keeping it in the list lets them verify or tap immediately, or connect right away.
+            // Let's keep them in the list so they can add multiple servers cleanly (like 5G / 2.4G / 本地酒馆).
+        }
+    }
+
+    private func handleServerTap(_ server: ServerItem, isRunning: Bool) {
+        if isRunning {
+            onContinueSession?()
+            dismiss()
+        } else {
+            selectServer(server)
         }
     }
 
     private func selectServer(_ server: ServerItem) {
         activeServerURL = server.url
         onSelectServer?(server.url)
-        dismiss()
+        if !isHomeMode {
+            dismiss()
+        }
     }
 
     private func deleteServer(_ server: ServerItem) {
@@ -528,7 +569,6 @@ struct SettingsView: View {
         saveServers()
         if normalizeURL(activeServerURL) == normalizeURL(server.url), let first = servers.first {
             activeServerURL = first.url
-            onSelectServer?(first.url)
         }
     }
 
@@ -557,7 +597,6 @@ private struct FloatingStyleEditorSheet: View {
                         .foregroundStyle(.primary)
                 }
 
-                // Preview
                 ZStack {
                     if let data = customImageData, let uiImage = UIImage(data: data) {
                         Image(uiImage: uiImage)
@@ -580,7 +619,6 @@ private struct FloatingStyleEditorSheet: View {
                 .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
                 .frame(height: 82)
 
-                // Size slider card
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("悬浮球大小")
@@ -596,7 +634,6 @@ private struct FloatingStyleEditorSheet: View {
                 .padding(16)
                 .background(ModernPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Photo picker & Reset buttons (100% iOS 16+ native PhotosPicker)
                 HStack(spacing: 12) {
                     PhotosPicker(selection: $selectedItem, matching: .images) {
                         Text("从相册选图")

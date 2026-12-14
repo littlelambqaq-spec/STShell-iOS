@@ -8,9 +8,12 @@ final class WebViewController: ObservableObject {
     @Published var sampledTopColor: Color = Color(uiColor: .systemBackground)
     @Published var isTopColorLight: Bool? = nil
     @Published var currentURLString: String = ""
+    @Published var isLoading: Bool = false
+    @Published var loadErrorMessage: String? = nil
 
     private var sampleWorkItem: DispatchWorkItem?
     private var isSampling: Bool = false
+    fileprivate var didAutoRetryCurrentLoad: Bool = false
 
     func load(urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,11 +22,24 @@ final class WebViewController: ObservableObject {
             ? trimmed
             : "http://\(trimmed)"
         guard let url = URL(string: normalized) else { return }
+
         currentURLString = normalized
-        webView?.load(URLRequest(url: url))
+        didAutoRetryCurrentLoad = false
+        DispatchQueue.main.async {
+            self.loadErrorMessage = nil
+            self.isLoading = true
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        webView?.load(request)
     }
 
     func reload() {
+        didAutoRetryCurrentLoad = false
+        DispatchQueue.main.async {
+            self.loadErrorMessage = nil
+            self.isLoading = true
+        }
         if webView?.url != nil {
             webView?.reload()
         } else if !currentURLString.isEmpty {
@@ -50,7 +66,6 @@ final class WebViewController: ObservableObject {
         }
     }
 
-    /// Schedule a debounced pixel sample of the rendered top edge of the webpage.
     func scheduleTopColorSample(delay: TimeInterval = 0.25) {
         sampleWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
@@ -60,9 +75,6 @@ final class WebViewController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    /// Directly captures a thin horizontal strip at the top of WKWebView (y = 1...5pt)
-    /// and computes the median RGB color. Works for solid colors, beige/white custom CSS,
-    /// gradients, glassmorphism blur, and background images alike.
     func sampleTopEdgePixels() {
         guard !isSampling,
               UIApplication.shared.applicationState == .active,
@@ -148,7 +160,6 @@ final class WebViewController: ObservableObject {
         for i in stride(from: 0, to: rawData.count, by: 4) {
             let a = Double(rawData[i + 3]) / 255.0
             guard a > 0.15 else { continue }
-            // Un-premultiply RGB safely
             let r = min(Double(rawData[i]) / 255.0 / a, 1.0)
             let g = min(Double(rawData[i + 1]) / 255.0 / a, 1.0)
             let b = min(Double(rawData[i + 2]) / 255.0 / a, 1.0)
@@ -192,8 +203,6 @@ struct WebViewContainer: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "themeColor")
         userContentController.add(context.coordinator, name: "themeChanged")
 
-        // Watch SillyTavern theme switches, CSS variable changes, <style> injections,
-        // background changes (#bg1 / #bg_custom), and UI interactions to trigger native pixel sampling.
         let themeObserverJS = #"""
         (function() {
             var notifyTimer = null;
@@ -351,13 +360,57 @@ struct WebViewContainer: UIViewRepresentable {
             self.controller = controller
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            DispatchQueue.main.async {
+                self.controller.loadErrorMessage = nil
+                self.controller.isLoading = true
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DispatchQueue.main.async {
+                self.controller.isLoading = false
+                self.controller.loadErrorMessage = nil
+            }
             controller.scheduleTopColorSample(delay: 0.35)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
                 self?.controller.sampleTopEdgePixels()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
                 self?.controller.sampleTopEdgePixels()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleLoadFailure(error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleLoadFailure(error)
+        }
+
+        private func handleLoadFailure(_ error: Error) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                return
+            }
+
+            // First failure after reinstall is frequently caused by iOS Local Network permission prompt.
+            // Retry once automatically after 1.5s before showing the error card.
+            if !controller.didAutoRetryCurrentLoad {
+                controller.didAutoRetryCurrentLoad = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self = self else { return }
+                    let target = self.controller.currentURLString
+                    guard !target.isEmpty, let url = URL(string: target) else { return }
+                    self.controller.webView?.load(URLRequest(url: url))
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.controller.isLoading = false
+                self.controller.loadErrorMessage = error.localizedDescription
             }
         }
 
