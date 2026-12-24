@@ -49,6 +49,11 @@ struct ContentView: View {
                 )
             }
         }
+        .overlay(alignment: .top) {
+            if !showSettings {
+                InAppNotificationBannerOverlay()
+            }
+        }
         .preferredColorScheme(statusBarColorScheme)
         .onAppear {
             guard !didInitializeLaunchState else { return }
@@ -66,8 +71,13 @@ struct ContentView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active && hasEnteredSession {
-                webController.scheduleTopColorSample(delay: 0.3)
+            if phase == .active {
+                NotificationManager.shared.refreshAuthorizationStatus()
+                if hasEnteredSession {
+                    webController.scheduleTopColorSample(delay: 0.3)
+                }
+            } else if phase == .background {
+                KeepAliveManager.shared.ensureActiveIfNeeded()
             }
         }
     }
@@ -142,6 +152,9 @@ struct ContentView: View {
                     webController.scheduleTopColorSample(delay: 0.25)
                 }
             )
+            .overlay(alignment: .top) {
+                InAppNotificationBannerOverlay()
+            }
             .preferredColorScheme(resolvedColorScheme)
         }
     }

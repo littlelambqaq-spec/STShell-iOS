@@ -18,6 +18,12 @@ final class KeepAliveManager: NSObject {
             name: AVAudioSession.interruptionNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
         setupRemoteCommands()
     }
 
@@ -40,11 +46,11 @@ final class KeepAliveManager: NSObject {
         }
 
         if audioPlayer == nil {
-            let wavData = generateSilentWAVData()
+            let wavData = generateSubAudibleWAVData()
             do {
                 let player = try AVAudioPlayer(data: wavData)
                 player.numberOfLoops = -1
-                player.volume = 0.001
+                player.volume = 0.002
                 player.prepareToPlay()
                 audioPlayer = player
             } catch {
@@ -52,7 +58,9 @@ final class KeepAliveManager: NSObject {
             }
         }
 
-        audioPlayer?.play()
+        if audioPlayer?.isPlaying != true {
+            audioPlayer?.play()
+        }
 
         if mixWithMusic {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -61,7 +69,15 @@ final class KeepAliveManager: NSObject {
         }
     }
 
+    func ensureActiveIfNeeded() {
+        guard isKeepAliveActive else { return }
+        if audioPlayer?.isPlaying != true {
+            update(keepAlive: true, mixWithMusic: currentMixWithMusic)
+        }
+    }
+
     func stop() {
+        isKeepAliveActive = false
         audioPlayer?.stop()
         audioPlayer = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -94,7 +110,7 @@ final class KeepAliveManager: NSObject {
     private func updateNowPlayingInfo() {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: "柏宝阁 · 后台保活中",
-            MPMediaItemPropertyArtist: "酒馆长连接运行中，防断联",
+            MPMediaItemPropertyArtist: "酒馆长连接运行中，支持后台生成提醒",
             MPNowPlayingInfoPropertyPlaybackRate: 1.0,
             MPMediaItemPropertyPlaybackDuration: 60.0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0
@@ -118,11 +134,19 @@ final class KeepAliveManager: NSObject {
         }
     }
 
-    private func generateSilentWAVData() -> Data {
+    @objc private func handleRouteChange(_ notification: Notification) {
+        guard isKeepAliveActive else { return }
+        if audioPlayer?.isPlaying == false {
+            update(keepAlive: isKeepAliveActive, mixWithMusic: currentMixWithMusic)
+        }
+    }
+
+    /// 生成极微弱 (±1) 超低频 PCM 波形，人耳完全不可闻，同时避免 iOS 将纯零静音识别为空闲而挂起进程
+    private func generateSubAudibleWAVData() -> Data {
         let sampleRate: UInt32 = 8000
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
-        let numSamples: UInt32 = sampleRate
+        let numSamples: UInt32 = sampleRate * 2
         let subchunk2Size: UInt32 = numSamples * UInt32(numChannels) * UInt32(bitsPerSample / 8)
         let chunkSize: UInt32 = 36 + subchunk2Size
         let byteRate: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
@@ -142,7 +166,13 @@ final class KeepAliveManager: NSObject {
         data.append(littleEndian: bitsPerSample)
         data.append("data".data(using: .ascii)!)
         data.append(littleEndian: subchunk2Size)
-        data.append(Data(count: Int(subchunk2Size)))
+
+        var pcm = Data(capacity: Int(subchunk2Size))
+        for i in 0..<Int(numSamples) {
+            let sample: Int16 = (i % 400 < 200) ? 1 : -1
+            pcm.append(littleEndian: sample)
+        }
+        data.append(pcm)
         return data
     }
 }

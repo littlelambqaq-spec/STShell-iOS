@@ -7,6 +7,10 @@ struct STShellApp: App {
     @AppStorage("mix_with_music_enabled") private var mixWithMusicEnabled: Bool = true
     @AppStorage("keep_screen_on") private var keepScreenOn: Bool = false
 
+    init() {
+        NotificationManager.shared.configure()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

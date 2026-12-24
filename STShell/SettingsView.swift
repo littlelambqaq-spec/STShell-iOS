@@ -72,6 +72,8 @@ struct SettingsView: View {
     @AppStorage("keep_alive_enabled") private var keepAliveEnabled: Bool = true
     @AppStorage("mix_with_music_enabled") private var mixWithMusicEnabled: Bool = true
     @AppStorage("keep_screen_on") private var keepScreenOn: Bool = false
+    @AppStorage(NotificationManager.genNotifyKey) private var genNotifyEnabled: Bool = true
+    @AppStorage(NotificationManager.errNotifyKey) private var errNotifyEnabled: Bool = true
     @AppStorage("ad_block_enabled") private var adBlockEnabled: Bool = true
     @AppStorage("appearance_mode") private var appearanceMode: Int = 0
     @AppStorage("full_screen_island") private var fullScreenIsland: Bool = false
@@ -79,6 +81,8 @@ struct SettingsView: View {
     @AppStorage("fab_size") private var fabSize: Double = 48.0
     @AppStorage("active_server_url") private var activeServerURL: String = "http://192.168.50.237:8000/"
     @AppStorage("saved_servers_json") private var savedServersJSON: String = ""
+
+    @ObservedObject private var notificationManager = NotificationManager.shared
 
     /// true when displayed directly as the launch/home menu before entering a server
     var isHomeMode: Bool = false
@@ -98,6 +102,7 @@ struct SettingsView: View {
     @State private var editorServerURL = "http://"
     @State private var showingFloatingStyleSheet = false
     @State private var cacheClearedToast = false
+    @State private var testAlertToast = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -142,6 +147,22 @@ struct SettingsView: View {
                             subtitle: "阅读长文或等待回复时不自动熄屏",
                             isOn: $keepScreenOn
                         )
+                    }
+
+                    sectionGroup(title: "提醒通知") {
+                        toggleRow(
+                            title: "生成完成提醒",
+                            subtitle: "酒馆 AI 回复生成完毕时弹出系统顶部横幅与提示音",
+                            isOn: $genNotifyEnabled
+                        )
+                        divider
+                        toggleRow(
+                            title: "报错异常提醒",
+                            subtitle: "接口报错、流式中断或后台断联时立刻弹出横幅提醒",
+                            isOn: $errNotifyEnabled
+                        )
+                        divider
+                        notificationTestRow
                     }
 
                     sectionGroup(title: "外观与全屏显示") {
@@ -194,7 +215,10 @@ struct SettingsView: View {
                 .padding(.top, 16)
             }
         }
-        .onAppear(perform: loadServers)
+        .onAppear {
+            loadServers()
+            notificationManager.refreshAuthorizationStatus()
+        }
         .onChange(of: keepScreenOn) { newValue in
             UIApplication.shared.isIdleTimerDisabled = newValue
         }
@@ -203,6 +227,16 @@ struct SettingsView: View {
         }
         .onChange(of: mixWithMusicEnabled) { newValue in
             KeepAliveManager.shared.update(keepAlive: keepAliveEnabled, mixWithMusic: newValue)
+        }
+        .onChange(of: genNotifyEnabled) { newValue in
+            if newValue {
+                notificationManager.requestPermissionIfNeeded()
+            }
+        }
+        .onChange(of: errNotifyEnabled) { newValue in
+            if newValue {
+                notificationManager.requestPermissionIfNeeded()
+            }
         }
         .alert(editingServerID == nil ? "添加酒馆地址" : "编辑酒馆地址", isPresented: $showingServerEditor) {
             TextField("名称（如：家里电脑）", text: $editorServerName)
@@ -388,6 +422,56 @@ struct SettingsView: View {
         .padding(.vertical, 14)
     }
 
+    private var notificationTestRow: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("通知测试与横幅权限")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text(testAlertToast ? "已发送测试提醒，请查看屏幕顶部横幅" : notificationManager.statusSubtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    notificationManager.openSystemNotificationSettings()
+                } label: {
+                    Text("横幅设置")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(ModernPalette.cardBackground, in: Capsule())
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.16), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    notificationManager.sendTestNotification()
+                    withAnimation { testAlertToast = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        withAnimation { testAlertToast = false }
+                    }
+                } label: {
+                    Text("发送测试")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ModernPalette.inkButtonText)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 7)
+                        .background(ModernPalette.inkAccent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
     private var appearanceRow: some View {
         HStack(spacing: 12) {
             Text("界面外观")
@@ -541,9 +625,6 @@ struct SettingsView: View {
             let item = ServerItem(name: name, url: trimmedURL)
             servers.append(item)
             saveServers()
-            // Stay in menu if adding on home screen? Actually user usually wants to either see it or tap it;
-            // keeping it in the list lets them verify or tap immediately, or connect right away.
-            // Let's keep them in the list so they can add multiple servers cleanly (like 5G / 2.4G / 本地酒馆).
         }
     }
 
